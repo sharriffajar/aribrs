@@ -4,7 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "C ABI layer (libzvbi.so.0) for aribrs"
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "C ABI layer (libzvbi.so.0) for aribrs with 268/268 locked vbi_* symbols"
 
 [lib]
 name = "zvbi"

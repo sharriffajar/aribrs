@@ -4,7 +4,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Zero-dependency WASM Teletext & ARIB STD-B24 renderer for aribrs"
+publish = false
+description = "Zero-dependency WASM Teletext and ARIB STD-B24 renderer for aribrs"
 
 [lib]
 crate-type = ["cdylib"]
