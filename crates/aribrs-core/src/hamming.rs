@@ -1,4 +1,7 @@
 //! Odd parity, Hamming 8/4, and Hamming 24/18 FEC encoders/decoders per ETS 300 706.
+//!
+//! Uses precomputed compile-time lookup tables and branchless bitwise syndrome
+//! computation for zero-allocation, high-throughput FEC decoding.
 
 /// Result error for Hamming decoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -7,38 +10,53 @@ pub enum HammingError {
     DoubleBitError,
 }
 
-/// Encodes a 7-bit value with odd parity in bit 7.
-#[inline]
-pub fn parity_encode(val: u8) -> u8 {
-    let v = val & 0x7F;
-    if v.count_ones() % 2 == 0 {
-        v | 0x80
-    } else {
-        v
+/// Precomputed Hamming 8/4 encode table (ETS 300 706 §8.2).
+const HAM8_ENCODE_LUT: [u8; 16] = [
+    ham8_encode_const(0),
+    ham8_encode_const(1),
+    ham8_encode_const(2),
+    ham8_encode_const(3),
+    ham8_encode_const(4),
+    ham8_encode_const(5),
+    ham8_encode_const(6),
+    ham8_encode_const(7),
+    ham8_encode_const(8),
+    ham8_encode_const(9),
+    ham8_encode_const(10),
+    ham8_encode_const(11),
+    ham8_encode_const(12),
+    ham8_encode_const(13),
+    ham8_encode_const(14),
+    ham8_encode_const(15),
+];
+
+/// Precomputed Hamming 8/4 decode table (256 entries):
+/// - `0x00..=0x0F`: exact match (nibble, no error)
+/// - `0x10..=0x1F`: single-bit corrected (`val & 0x0F`, corrected=true)
+/// - `0xFF`: uncorrectable double-bit error
+const HAM8_DECODE_LUT: [u8; 256] = build_ham8_decode_lut();
+
+/// Precomputed ETS 300 706 Hamming 24/18 parity check masks over bits 0..23
+/// (1-indexed codeword positions 1..=23 where `(pos & p_pos) != 0`).
+const fn build_ham24_mask(p_pos: u32) -> u32 {
+    let mut mask = 0u32;
+    let mut pos = 1u32;
+    while pos <= 23 {
+        if (pos & p_pos) != 0 {
+            mask |= 1 << (pos - 1);
+        }
+        pos += 1;
     }
+    mask
 }
 
-/// Decodes an odd-parity byte, returning `Some(7-bit value)` if parity is odd.
-#[inline]
-pub fn parity_decode(byte: u8) -> Option<u8> {
-    if byte.count_ones() % 2 == 1 {
-        Some(byte & 0x7F)
-    } else {
-        None
-    }
-}
+const HAM24_MASK_P1: u32 = build_ham24_mask(1);
+const HAM24_MASK_P2: u32 = build_ham24_mask(2);
+const HAM24_MASK_P3: u32 = build_ham24_mask(4);
+const HAM24_MASK_P4: u32 = build_ham24_mask(8);
+const HAM24_MASK_P5: u32 = build_ham24_mask(16);
 
-/// Strips the parity bit unconditionally (returning bits 0..=6).
-#[inline]
-pub fn strip_odd_parity(byte: u8) -> u8 {
-    byte & 0x7F
-}
-
-/// Encodes a 4-bit nibble using ETS 300 706 Hamming 8/4 (Table 2 / §8.2).
-///
-/// Bit ordering (LSB = bit 0 = P1, bit 1 = D1, bit 2 = P2, bit 3 = D2,
-/// bit 4 = P3, bit 5 = D3, bit 6 = P4, bit 7 = D4).
-pub const fn ham8_encode(nibble: u8) -> u8 {
+const fn ham8_encode_const(nibble: u8) -> u8 {
     let d1 = nibble & 1;
     let d2 = (nibble >> 1) & 1;
     let d3 = (nibble >> 2) & 1;
@@ -52,104 +70,121 @@ pub const fn ham8_encode(nibble: u8) -> u8 {
     p1 | (d1 << 1) | (p2 << 2) | (d2 << 3) | (p3 << 4) | (d3 << 5) | (p4 << 6) | (d4 << 7)
 }
 
+const fn build_ham8_decode_lut() -> [u8; 256] {
+    let mut lut = [0xFFu8; 256];
+    let mut n = 0usize;
+    while n < 16 {
+        let cw = ham8_encode_const(n as u8);
+        lut[cw as usize] = n as u8;
+        let mut bit = 0u32;
+        while bit < 8 {
+            let flipped = cw ^ (1 << bit);
+            lut[flipped as usize] = 0x10 | (n as u8);
+            bit += 1;
+        }
+        n += 1;
+    }
+    lut
+}
+
+/// Encodes a 7-bit value with odd parity in bit 7 (branchless).
+#[inline(always)]
+pub fn parity_encode(val: u8) -> u8 {
+    let v = val & 0x7F;
+    let odd_bit = ((v.count_ones() as u8) & 1) ^ 1;
+    v | (odd_bit << 7)
+}
+
+/// Decodes an odd-parity byte, returning `Some(7-bit value)` if parity is odd.
+#[inline(always)]
+pub fn parity_decode(byte: u8) -> Option<u8> {
+    if byte.count_ones() & 1 == 1 {
+        Some(byte & 0x7F)
+    } else {
+        None
+    }
+}
+
+/// Strips the parity bit unconditionally (returning bits 0..=6).
+#[inline(always)]
+pub fn strip_odd_parity(byte: u8) -> u8 {
+    byte & 0x7F
+}
+
+/// Encodes a 4-bit nibble using ETS 300 706 Hamming 8/4 (Table 2 / §8.2).
+#[inline(always)]
+pub const fn ham8_encode(nibble: u8) -> u8 {
+    HAM8_ENCODE_LUT[(nibble & 0x0F) as usize]
+}
+
 /// Decodes a single Hamming 8/4 byte with single-bit error correction
-/// and double-bit error detection.
+/// and double-bit error detection via O(1) lookup table.
+#[inline(always)]
 pub const fn ham8_decode(byte: u8) -> Result<u8, HammingError> {
-    let p1 = byte & 1;
-    let d1 = (byte >> 1) & 1;
-    let p2 = (byte >> 2) & 1;
-    let d2 = (byte >> 3) & 1;
-    let p3 = (byte >> 4) & 1;
-    let d3 = (byte >> 5) & 1;
-    let p4 = (byte >> 6) & 1;
-    let d4 = (byte >> 7) & 1;
-
-    let a = p1 ^ d1 ^ d3 ^ d4;
-    let b = p2 ^ d1 ^ d2 ^ d4;
-    let c = p3 ^ d1 ^ d2 ^ d3;
-    let d = p1 ^ d1 ^ p2 ^ d2 ^ p3 ^ d3 ^ p4 ^ d4;
-
-    // Parity tests pass when all are 1 (odd parity per ETS 300 706 §8.2).
-    let syndrome = (a) | (b << 1) | (c << 2);
-    let corrected = match (d, syndrome) {
-        // All 4 parity checks passed.
-        (1, 0b111) => byte,
-        // Overall parity passed, but a sub-check failed -> uncorrectable double-bit error.
-        (1, _) => return Err(HammingError::DoubleBitError),
-        // Overall parity failed -> single-bit error; flip the bit indicated by (a,b,c).
-        (0, 0b111) => byte ^ (1 << 6), // P4 error
-        (0, 0b110) => byte ^ (1 << 0), // P1 error
-        (0, 0b101) => byte ^ (1 << 2), // P2 error
-        (0, 0b011) => byte ^ (1 << 4), // P3 error
-        (0, 0b000) => byte ^ (1 << 1), // D1 error
-        (0, 0b001) => byte ^ (1 << 3), // D2 error
-        (0, 0b010) => byte ^ (1 << 5), // D3 error
-        (0, 0b100) => byte ^ (1 << 7), // D4 error
-        _ => return Err(HammingError::DoubleBitError),
-    };
-
-    let out = ((corrected >> 1) & 1)
-        | (((corrected >> 3) & 1) << 1)
-        | (((corrected >> 5) & 1) << 2)
-        | (((corrected >> 7) & 1) << 3);
-    Ok(out)
+    let v = HAM8_DECODE_LUT[byte as usize];
+    if v == 0xFF {
+        Err(HammingError::DoubleBitError)
+    } else {
+        Ok(v & 0x0F)
+    }
 }
 
 /// Decodes a Hamming 8/4 byte and also reports whether a single-bit error was corrected.
-#[inline]
+#[inline(always)]
 pub fn ham8_decode_with_status(byte: u8) -> Result<(u8, bool), HammingError> {
-    let nibble = ham8_decode(byte)?;
-    let reencoded = ham8_encode(nibble);
-    Ok((nibble, reencoded != byte))
+    let v = HAM8_DECODE_LUT[byte as usize];
+    if v == 0xFF {
+        Err(HammingError::DoubleBitError)
+    } else {
+        Ok((v & 0x0F, (v & 0x10) != 0))
+    }
 }
 
 /// Decodes a pair of Hamming 8/4 bytes (LSB nibble first, MSB nibble second).
-#[inline]
+#[inline(always)]
 pub fn ham8_decode_pair(lsb: u8, msb: u8) -> Result<u8, HammingError> {
     let lo = ham8_decode(lsb)?;
     let hi = ham8_decode(msb)?;
     Ok(lo | (hi << 4))
 }
 
+/// Packs 18 data bits (D1..D18) into codeword bit positions skipping 1, 2, 4, 8, 16, 24.
+#[inline(always)]
+fn pack_ham24_data(d: u32) -> u32 {
+    // Positions (0-indexed bit indices):
+    // D1 -> 2, D2..D4 -> 4..=6, D5..D11 -> 8..=14, D12..D18 -> 16..=22
+    ((d & 0x0_0001) << 2)
+        | ((d & 0x0_000E) << 3)
+        | ((d & 0x0_07F0) << 4)
+        | ((d & 0x3_F800) << 5)
+}
+
+/// Extracts 18 data bits (D1..D18) from a corrected 24-bit Hamming codeword.
+#[inline(always)]
+fn extract_ham24_data(cw: u32) -> u32 {
+    ((cw >> 2) & 0x0_0001)
+        | ((cw >> 3) & 0x0_000E)
+        | ((cw >> 4) & 0x0_07F0)
+        | ((cw >> 5) & 0x3_F800)
+}
+
 /// Encodes an 18-bit data word using ETS 300 706 Hamming 24/18 (§8.3).
 ///
 /// Returned triplet stores bits 0..23 in LSB-first order across `[b0, b1, b2]`.
-/// Bit positions (1-indexed, 1..=24):
-/// - Parity bits at powers of two: 1, 2, 4, 8, 16, and overall parity at 24.
-/// - Data bits D1..D18 fill all remaining positions in order.
+#[inline]
 pub fn ham24_encode(data18: u32) -> [u8; 3] {
-    let d = data18 & 0x3_FFFF;
-    let mut cw: u32 = 0;
+    let mut cw = pack_ham24_data(data18 & 0x3_FFFF);
 
-    // Map D1..D18 to 1-indexed codeword positions skipping 1, 2, 4, 8, 16, 24.
-    let mut d_idx = 0u32;
-    for pos in 1..=23u32 {
-        if pos == 1 || pos == 2 || pos == 4 || pos == 8 || pos == 16 {
-            continue;
-        }
-        let bit = (d >> d_idx) & 1;
-        cw |= bit << (pos - 1);
-        d_idx += 1;
-    }
+    // Odd parity bits P1..P5 at bit indices 0, 1, 3, 7, 15.
+    cw |= ((cw & HAM24_MASK_P1).count_ones() & 1) ^ 1;
+    cw |= (((cw & HAM24_MASK_P2).count_ones() & 1) ^ 1) << 1;
+    cw |= (((cw & HAM24_MASK_P3).count_ones() & 1) ^ 1) << 3;
+    cw |= (((cw & HAM24_MASK_P4).count_ones() & 1) ^ 1) << 7;
+    cw |= (((cw & HAM24_MASK_P5).count_ones() & 1) ^ 1) << 15;
 
-    // Compute Hamming parity bits P1..P5 (odd parity per ETS 300 706 §8.3).
-    for &p_pos in &[1u32, 2, 4, 8, 16] {
-        let mut ones = 0u32;
-        for pos in 1..=23u32 {
-            if (pos & p_pos) != 0 && pos != p_pos {
-                ones += (cw >> (pos - 1)) & 1;
-            }
-        }
-        if ones % 2 == 0 {
-            cw |= 1 << (p_pos - 1);
-        }
-    }
-
-    // Overall parity bit P6 at position 24 (bit index 23) so total parity is odd.
-    let total_ones = (cw & 0x7F_FFFF).count_ones();
-    if total_ones % 2 == 0 {
-        cw |= 1 << 23;
-    }
+    // Overall odd parity bit P6 at bit index 23.
+    let p6 = ((cw & 0x7F_FFFF).count_ones() & 1) ^ 1;
+    cw |= p6 << 23;
 
     [
         (cw & 0xFF) as u8,
@@ -160,59 +195,42 @@ pub fn ham24_encode(data18: u32) -> [u8; 3] {
 
 /// Decodes a 3-byte Hamming 24/18 triplet with single-bit error correction
 /// and double-bit error detection.
+#[inline(always)]
 pub fn ham24_decode(bytes: [u8; 3]) -> Result<u32, HammingError> {
-    let (val, _) = ham24_decode_with_status(bytes)?;
-    Ok(val)
+    ham24_decode_with_status(bytes).map(|(v, _)| v)
 }
 
 /// Decodes a Hamming 24/18 triplet and returns `(data18, corrected_single_bit)`.
+#[inline]
 pub fn ham24_decode_with_status(bytes: [u8; 3]) -> Result<(u32, bool), HammingError> {
     let mut cw: u32 = (bytes[0] as u32) | ((bytes[1] as u32) << 8) | ((bytes[2] as u32) << 16);
 
-    // Syndrome bits: each check expects odd parity (result == 1 means OK, 0 means fail).
-    let mut syndrome = 0u32;
-    for (shift, &p_pos) in [1u32, 2, 4, 8, 16].iter().enumerate() {
-        let mut ones = 0u32;
-        for pos in 1..=23u32 {
-            if (pos & p_pos) != 0 {
-                ones += (cw >> (pos - 1)) & 1;
-            }
-        }
-        if ones % 2 == 0 {
-            // Check failed -> set syndrome bit.
-            syndrome |= 1 << shift;
-        }
-    }
+    // Syndrome bits: check fails (even parity) sets the corresponding power-of-two bit.
+    let s1 = ((cw & HAM24_MASK_P1).count_ones() & 1) ^ 1;
+    let s2 = (((cw & HAM24_MASK_P2).count_ones() & 1) ^ 1) << 1;
+    let s3 = (((cw & HAM24_MASK_P3).count_ones() & 1) ^ 1) << 2;
+    let s4 = (((cw & HAM24_MASK_P4).count_ones() & 1) ^ 1) << 3;
+    let s5 = (((cw & HAM24_MASK_P5).count_ones() & 1) ^ 1) << 4;
+    let syndrome = s1 | s2 | s3 | s4 | s5;
 
-    let overall_ok = cw.count_ones() % 2 == 1;
-    let corrected = match (overall_ok, syndrome) {
-        (true, 0) => false,
-        (true, _) => return Err(HammingError::DoubleBitError),
-        (false, 0) => {
-            // Error in overall parity bit (position 24, index 23).
-            cw ^= 1 << 23;
-            true
+    let overall_odd = (cw.count_ones() & 1) == 1;
+    let corrected = if overall_odd {
+        if syndrome == 0 {
+            false
+        } else {
+            return Err(HammingError::DoubleBitError);
         }
-        (false, pos) if (1..=23).contains(&pos) => {
-            cw ^= 1 << (pos - 1);
-            true
-        }
-        _ => return Err(HammingError::DoubleBitError),
+    } else if syndrome == 0 {
+        cw ^= 1 << 23;
+        true
+    } else if syndrome <= 23 {
+        cw ^= 1 << (syndrome - 1);
+        true
+    } else {
+        return Err(HammingError::DoubleBitError);
     };
 
-    // Extract D1..D18.
-    let mut out = 0u32;
-    let mut d_idx = 0u32;
-    for pos in 1..=23u32 {
-        if pos == 1 || pos == 2 || pos == 4 || pos == 8 || pos == 16 {
-            continue;
-        }
-        let bit = (cw >> (pos - 1)) & 1;
-        out |= bit << d_idx;
-        d_idx += 1;
-    }
-
-    Ok((out, corrected))
+    Ok((extract_ham24_data(cw), corrected))
 }
 
 #[cfg(test)]
@@ -240,7 +258,6 @@ mod tests {
                 assert_eq!(dec, n, "n={n} bit={bit}");
                 assert!(fixed, "expected correction flag for n={n} bit={bit}");
             }
-            // Double-bit error must be detected.
             for b1 in 0..8 {
                 for b2 in (b1 + 1)..8 {
                     let corrupted = enc ^ (1 << b1) ^ (1 << b2);
@@ -263,7 +280,6 @@ mod tests {
                 assert_eq!(dec, s, "sample={s:#x} bit={bit}");
                 assert!(fixed);
             }
-            // Spot-check double-bit errors.
             let mut dbl = enc;
             dbl[0] ^= 0x05;
             assert_eq!(ham24_decode(dbl), Err(HammingError::DoubleBitError));

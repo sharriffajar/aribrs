@@ -17,10 +17,16 @@ impl RgbaBuffer {
     /// Allocates a buffer filled with the given RGBA color.
     pub fn filled(width: u32, height: u32, rgba: [u8; 4]) -> Self {
         let count = (width as usize).saturating_mul(height as usize);
-        let mut pixels = Vec::with_capacity(count.saturating_mul(4));
-        for _ in 0..count {
-            pixels.extend_from_slice(&rgba);
-        }
+        let byte_len = count.saturating_mul(4);
+        let pixels = if rgba == [0, 0, 0, 0] {
+            vec![0u8; byte_len]
+        } else {
+            let mut v = vec![0u8; byte_len];
+            for px in v.chunks_exact_mut(4) {
+                px.copy_from_slice(&rgba);
+            }
+            v
+        };
         Self {
             width,
             height,
@@ -44,7 +50,7 @@ impl RgbaBuffer {
         glyph_8x8(ch)
     }
 
-    /// Draws an 8x10 character cell at pixel origin `(ox, oy)`.
+    /// Draws an 8x10 character cell at pixel origin `(ox, oy)` using direct row slicing.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_glyph_cell(
         &mut self,
@@ -55,7 +61,13 @@ impl RgbaBuffer {
         bg: [u8; 4],
         double_height_half: Option<bool>,
     ) {
+        let w = self.width as usize;
+        let h = self.height as usize;
+        if ox + CELL_W > w || oy + CELL_H > h {
+            return;
+        }
         let bmp = glyph_8x8(ch);
+        let stride = w * 4;
         for row in 0..CELL_H {
             let src_row = match double_height_half {
                 None => row.saturating_sub(1).min(7),
@@ -67,14 +79,22 @@ impl RgbaBuffer {
             } else {
                 bmp[src_row]
             };
-            for col in 0..CELL_W {
-                let on = ((bits >> (7 - col)) & 1) != 0;
-                self.set_pixel(ox + col, oy + row, if on { fg } else { bg });
+            let row_off = (oy + row) * stride + ox * 4;
+            let dst = &mut self.pixels[row_off..row_off + CELL_W * 4];
+            if bits == 0 {
+                for px in dst.chunks_exact_mut(4) {
+                    px.copy_from_slice(&bg);
+                }
+            } else {
+                for (col, px) in dst.chunks_exact_mut(4).enumerate() {
+                    let on = ((bits >> (7 - col)) & 1) != 0;
+                    px.copy_from_slice(if on { &fg } else { &bg });
+                }
             }
         }
     }
 
-    /// Draws a Teletext 2x3 mosaic cell at pixel origin `(ox, oy)`.
+    /// Draws a Teletext 2x3 mosaic cell at pixel origin `(ox, oy)` using direct row slicing.
     pub fn draw_mosaic_cell(
         &mut self,
         ox: usize,
@@ -84,6 +104,11 @@ impl RgbaBuffer {
         bg: [u8; 4],
         separated: bool,
     ) {
+        let w = self.width as usize;
+        let h = self.height as usize;
+        if ox + CELL_W > w || oy + CELL_H > h {
+            return;
+        }
         // ETS 300 706 mosaic bit mapping for codes 0x20..0x3F and 0x60..0x7F.
         let b0 = (code & 0x01) != 0; // top-left
         let b1 = (code & 0x02) != 0; // top-right
@@ -91,6 +116,7 @@ impl RgbaBuffer {
         let b3 = (code & 0x08) != 0; // mid-right
         let b4 = (code & 0x10) != 0; // bot-left
         let b5 = (code & 0x40) != 0; // bot-right
+        let stride = w * 4;
 
         for row in 0..CELL_H {
             let (left_on, right_on, sep_y) = if row < 3 {
@@ -100,12 +126,18 @@ impl RgbaBuffer {
             } else {
                 (b4, b5, separated && row == 9)
             };
-            for col in 0..CELL_W {
-                let is_right = col >= 4;
-                let sep_x = separated && (col == 3 || col == 7);
-                let on = if is_right { right_on } else { left_on };
-                let color = if on && !sep_x && !sep_y { fg } else { bg };
-                self.set_pixel(ox + col, oy + row, color);
+            let row_off = (oy + row) * stride + ox * 4;
+            let dst = &mut self.pixels[row_off..row_off + CELL_W * 4];
+            if sep_y {
+                for px in dst.chunks_exact_mut(4) {
+                    px.copy_from_slice(&bg);
+                }
+            } else {
+                for (col, px) in dst.chunks_exact_mut(4).enumerate() {
+                    let on = if col >= 4 { right_on } else { left_on };
+                    let sep_x = separated && (col == 3 || col == 7);
+                    px.copy_from_slice(if on && !sep_x { &fg } else { &bg });
+                }
             }
         }
     }

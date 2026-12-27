@@ -467,11 +467,19 @@ impl TeletextDecoder {
         };
         page.has_header = true;
 
-        // Header text sits in columns 8..40 (32 chars); cols 0..8 are page number / spaces.
-        let hdr_label = format!(" P{:03X}   ", page_number);
-        for (i, ch) in hdr_label.bytes().enumerate().take(8) {
-            page.raw_rows[0][i] = ch;
-        }
+        // Zero-allocation header page label in columns 0..8; cols 8..40 hold broadcast header text.
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
+        let hdr_label = [
+            b' ',
+            b'P',
+            HEX[((page_number >> 8) & 0xF) as usize],
+            HEX[((page_number >> 4) & 0xF) as usize],
+            HEX[(page_number & 0xF) as usize],
+            b' ',
+            b' ',
+            b' ',
+        ];
+        page.raw_rows[0][..8].copy_from_slice(&hdr_label);
         for col in 8..VT_COLS {
             page.raw_rows[0][col] = strip_odd_parity(body[col]);
         }
