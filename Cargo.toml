@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/aribrs",
+    "crates/aribrs-core",
+    "crates/aribrs-capi",
+    "crates/aribrs-diff-test",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.78"
+repository = "https://github.com/sharriffajar/aribrs"
+homepage = "https://nvm.web.id/aribrs/"
+keywords = ["teletext", "zvbi", "arib", "isdb-t", "captions"]
+categories = ["multimedia::video"]
+
+[workspace.dependencies]
+aribrs-core = { path = "crates/aribrs-core", version = "0.1.0" }
