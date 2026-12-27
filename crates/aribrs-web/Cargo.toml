@@ -1,0 +1,13 @@
+[package]
+name = "aribrs-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Zero-dependency WASM Teletext & ARIB STD-B24 renderer for aribrs"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+aribrs-core.workspace = true

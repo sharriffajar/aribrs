@@ -5,6 +5,7 @@ members = [
     "crates/aribrs-core",
     "crates/aribrs-capi",
     "crates/aribrs-diff-test",
+    "crates/aribrs-web",
 ]
 
 [workspace.package]

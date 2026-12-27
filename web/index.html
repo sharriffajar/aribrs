@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>aribrs: Pure-Rust Teletext &amp; ARIB STD-B24 Studio</title>
+  <style>
+    :root {
+      --bg: #070709;
+      --panel: #101014;
+      --border: #22222a;
+      --text: #ededf2;
+      --muted: #8a8a9b;
+      --accent: #38e0e8;
+      --ok: #30e850;
+      --warn: #ffe030;
+      --err: #ff4848;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 28px 16px;
+    }
+    .wrap {
+      width: 100%;
+      max-width: 980px;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 12px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 14px;
+      margin-bottom: 20px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 20px;
+      letter-spacing: 0.04em;
+    }
+    .badge {
+      font-size: 12px;
+      color: var(--accent);
+      border: 1px solid var(--border);
+      background: var(--panel);
+      padding: 4px 10px;
+      border-radius: 6px;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin-bottom: 16px;
+    }
+    button {
+      background: #17171f;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 12px;
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    button.active {
+      border-color: var(--accent);
+      color: var(--accent);
+      background: #122026;
+    }
+    label.toggle {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .stage {
+      background: #000;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 360px;
+    }
+    canvas {
+      width: 100%;
+      max-width: 768px;
+      height: auto;
+      image-rendering: pixelated;
+      border: 1px solid #1f1f27;
+    }
+    .stats {
+      margin-top: 14px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 10px;
+    }
+    .stat {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    .stat .k { font-size: 11px; color: var(--muted); }
+    .stat .v { font-size: 16px; margin-top: 4px; color: var(--ok); }
+    .stat .v.err { color: var(--err); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>aribrs</h1>
+      <span class="badge">Pure-Rust Teletext (ETS 300 706) + ARIB STD-B24 WASM</span>
+    </header>
+    <div class="controls">
+      <button data-sample="0" class="active">Page 100 News</button>
+      <button data-sample="1">Page 888 Subtitles</button>
+      <button data-sample="2">Page 150 Mosaic</button>
+      <button data-sample="3">ARIB STD-B24 Caption</button>
+      <label class="toggle">
+        <input type="checkbox" id="errToggle" />
+        Inject bit errors (FEC test)
+      </label>
+    </div>
+    <div class="stage">
+      <canvas id="screen" width="320" height="240"></canvas>
+    </div>
+    <div class="stats">
+      <div class="stat"><div class="k">STATUS</div><div class="v" id="stStatus">READY</div></div>
+      <div class="stat"><div class="k">RESOLUTION</div><div class="v" id="stRes">320x240</div></div>
+      <div class="stat"><div class="k">PACKETS</div><div class="v" id="stPkt">0</div></div>
+      <div class="stat"><div class="k">FEC CORRECTED BITS</div><div class="v" id="stFix">0</div></div>
+      <div class="stat"><div class="k">UNCORRECTABLE</div><div class="v" id="stErr">0</div></div>
+    </div>
+  </div>
+  <script>
+    let wasm = null;
+    let currentSample = 0;
+
+    async function loadWasm() {
+      const resp = await fetch('aribrs_web.wasm');
+      const bytes = await resp.arrayBuffer();
+      const { instance } = await WebAssembly.instantiate(bytes, {});
+      wasm = instance.exports;
+      render();
+    }
+
+    function render() {
+      if (!wasm) return;
+      const inject = document.getElementById('errToggle').checked ? 1 : 0;
+      const ok = wasm.aribrs_render_sample(currentSample, inject);
+      const w = wasm.aribrs_width();
+      const h = wasm.aribrs_height();
+      const ptr = wasm.aribrs_pixels_ptr();
+      const len = wasm.aribrs_pixels_len();
+
+      const canvas = document.getElementById('screen');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      const view = new Uint8ClampedArray(wasm.memory.buffer, ptr, len);
+      const img = new ImageData(view, w, h);
+      ctx.putImageData(img, 0, 0);
+
+      const errCount = wasm.aribrs_uncorrectable_errors();
+      document.getElementById('stStatus').textContent = ok ? 'DECODED' : 'CRC ERROR';
+      document.getElementById('stStatus').className = ok ? 'v' : 'v err';
+      document.getElementById('stRes').textContent = `${w}x${h}`;
+      document.getElementById('stPkt').textContent = String(wasm.aribrs_packets());
+      document.getElementById('stFix').textContent = String(wasm.aribrs_corrected_bits());
+      document.getElementById('stErr').textContent = String(errCount);
+      document.getElementById('stErr').className = errCount ? 'v err' : 'v';
+    }
+
+    document.querySelectorAll('button[data-sample]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('button[data-sample]').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        currentSample = Number(btn.dataset.sample);
+        render();
+      });
+    });
+    document.getElementById('errToggle').addEventListener('change', render);
+    loadWasm().catch((e) => {
+      document.getElementById('stStatus').textContent = 'WASM ERR';
+      document.getElementById('stStatus').className = 'v err';
+      console.error(e);
+    });
+  </script>
+</body>
+</html>

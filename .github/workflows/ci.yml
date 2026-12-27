@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - name: Clippy workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test workspace
+        run: cargo test --workspace
+      - name: Release build
+        run: cargo build --workspace --release
+      - name: Verify SONAME, DT_NEEDED, and 268 locked symbols
+        run: |
+          readelf -d target/release/libzvbi.so | grep -q 'SONAME.*libzvbi\.so\.0'
+          ! readelf -d target/release/libzvbi.so | grep -qiE 'stdc\+\+|gomp|ffmpeg|avcodec'
+          test "$(nm -D --defined-only target/release/libzvbi.so | awk '$3 ~ /^vbi_/' | wc -l)" -eq 268
+      - name: Run synthetic round-trip and benchmark suite
+        run: ./target/release/aribrs-diff-test
+      - name: Build WASM renderer
+        run: cargo build -p aribrs-web --target wasm32-unknown-unknown --release
