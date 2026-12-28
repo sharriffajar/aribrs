@@ -7,9 +7,10 @@ use std::ptr;
 use aribrs_core::hamming::{ham24_encode, ham8_encode};
 use aribrs_core::teletext::{encode_header_packet, encode_row_packet, flags as teletext_flags};
 use zvbi::{
-    aribrs_version, vbi_decode_teletext, vbi_decoder_delete, vbi_decoder_new,
-    vbi_draw_vt_page_region, vbi_fetch_vt_page, vbi_get_max_rendered_size, vbi_get_vt_cell_size,
-    vbi_ham24p, vbi_par, vbi_unham24p, vbi_unpar, vbi_unref_page, vbi_version, VbiPage,
+    _vbi_bit_reverse, _vbi_hamm8_fwd, _vbi_hamm8_inv, aribrs_version, vbi_decode_teletext,
+    vbi_decoder_delete, vbi_decoder_new, vbi_draw_vt_page_region, vbi_fetch_vt_page,
+    vbi_get_max_rendered_size, vbi_get_vt_cell_size, vbi_ham24p, vbi_par, vbi_unham24p, vbi_unpar,
+    vbi_unref_page, vbi_version, VbiPage,
 };
 
 #[test]
@@ -178,4 +179,70 @@ fn locked_abi_symbols_are_all_exported() {
         so_path.display(),
         missing
     );
+}
+
+#[test]
+fn data_lookup_tables_match_spec_and_export_sizes() {
+    assert_eq!(_vbi_bit_reverse.len(), 256);
+    for (i, &rev) in _vbi_bit_reverse.iter().enumerate() {
+        assert_eq!(rev, (i as u8).reverse_bits());
+    }
+
+    assert_eq!(_vbi_hamm8_fwd.len(), 16);
+    assert_eq!(_vbi_hamm8_inv.len(), 256);
+    for n in 0u8..16 {
+        let cw = _vbi_hamm8_fwd[n as usize];
+        assert_eq!(cw, ham8_encode(n));
+        assert_eq!(_vbi_hamm8_inv[cw as usize], n as i8);
+        for bit in 0..8 {
+            assert_eq!(_vbi_hamm8_inv[(cw ^ (1 << bit)) as usize], n as i8);
+        }
+        for b1 in 0..8 {
+            for b2 in (b1 + 1)..8 {
+                assert_eq!(
+                    _vbi_hamm8_inv[(cw ^ (1 << b1) ^ (1 << b2)) as usize],
+                    -1
+                );
+            }
+        }
+    }
+
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let target_dir = manifest_dir.join("../../target");
+    let candidates = [
+        target_dir.join("release/libzvbi.so"),
+        target_dir.join("debug/libzvbi.so"),
+    ];
+    let Some(so_path) = candidates.iter().find(|p| p.exists()) else {
+        return;
+    };
+
+    let output = Command::new("nm")
+        .args(["-D", "-S", "--defined-only"])
+        .arg(so_path)
+        .output()
+        .expect("run nm -D -S");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut found = std::collections::BTreeMap::new();
+    for line in stdout.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() == 4 {
+            if let Ok(sz) = usize::from_str_radix(parts[1], 16) {
+                found.insert(parts[3].to_string(), (parts[2].to_string(), sz));
+            }
+        }
+    }
+
+    for (sym, expected_size) in [
+        ("_vbi_bit_reverse", 256usize),
+        ("_vbi_hamm8_fwd", 16usize),
+        ("_vbi_hamm8_inv", 256usize),
+    ] {
+        let (sym_type, size) = found
+            .get(sym)
+            .unwrap_or_else(|| panic!("missing data symbol {sym} in {}", so_path.display()));
+        assert_eq!(sym_type, "R", "symbol {sym} should be read-only (R)");
+        assert_eq!(*size, expected_size, "symbol {sym} size mismatch");
+    }
 }

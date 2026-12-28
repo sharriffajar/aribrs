@@ -6,7 +6,9 @@
 
 #![allow(clippy::missing_safety_doc)]
 
-use aribrs_core::hamming::{ham24_decode, ham24_encode, parity_decode, parity_encode};
+use aribrs_core::hamming::{
+    ham24_decode, ham24_encode, ham8_decode, ham8_encode, parity_decode, parity_encode,
+};
 use aribrs_core::teletext::{TeletextDecoder, TeletextEvent, VT_COLS, VT_PACKET_LEN, VT_ROWS};
 use aribrs_core::{CELL_H, CELL_W};
 use std::collections::BTreeSet;
@@ -23,6 +25,52 @@ static LOCALE_UTF8_C: &[u8] = b"UTF-8\0";
 static EMPTY_C: &[u8] = b"\0";
 static SLICED_TTX_NAME_C: &[u8] = b"teletext\0";
 static SLICED_UNKNOWN_NAME_C: &[u8] = b"unknown\0";
+
+const fn build_bit_reverse_lut() -> [u8; 256] {
+    let mut lut = [0u8; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        lut[i] = (i as u8).reverse_bits();
+        i += 1;
+    }
+    lut
+}
+
+const fn build_hamm8_fwd_lut() -> [u8; 16] {
+    let mut lut = [0u8; 16];
+    let mut i = 0usize;
+    while i < 16 {
+        lut[i] = ham8_encode(i as u8);
+        i += 1;
+    }
+    lut
+}
+
+const fn build_hamm8_inv_lut() -> [i8; 256] {
+    let mut lut = [-1i8; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        lut[i] = match ham8_decode(i as u8) {
+            Ok(n) => n as i8,
+            Err(_) => -1,
+        };
+        i += 1;
+    }
+    lut
+}
+
+/// 8-bit bit-reversal lookup table (`_vbi_bit_reverse`, 256 bytes, read-only).
+#[no_mangle]
+pub static _vbi_bit_reverse: [u8; 256] = build_bit_reverse_lut();
+
+/// Hamming 8/4 forward encode lookup table (`_vbi_hamm8_fwd`, 16 bytes, read-only).
+#[no_mangle]
+pub static _vbi_hamm8_fwd: [u8; 16] = build_hamm8_fwd_lut();
+
+/// Hamming 8/4 inverse decode lookup table (`_vbi_hamm8_inv`, 256 bytes, read-only).
+/// Maps exact and single-bit-corrupted codewords to `0..=15` and double-bit errors to `-1`.
+#[no_mangle]
+pub static _vbi_hamm8_inv: [i8; 256] = build_hamm8_inv_lut();
 
 /// Opaque event handler registration record.
 #[derive(Clone, Copy)]
